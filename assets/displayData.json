@@ -1,11 +1,11 @@
 {
   "icon": "",
-  "moreInfoUrl": "",
-  "supportUrl": "",
+  "moreInfoUrl": "https://software.sil.org/ptxprint/",
+  "supportUrl": "https://github.com/paranext/ptxprint-paratext-10/issues",
   "localizedDisplayInfo": {
     "en": {
-      "displayName": "Paranext Extension Template",
-      "shortSummary": "Base template for a Platform.Bible Extension",
+      "displayName": "PTXprint",
+      "shortSummary": "Typeset your translations into print-ready PDFs with PTXprint, right inside Paratext 10",
       "description": "assets/descriptions/description-en.md"
     }
   }

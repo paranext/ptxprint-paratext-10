@@ -1,3 +1,3 @@
-Extension template for Platform.Bible. Powered by webpack.
+Typeset your translations into print-ready PDFs with PTXprint, right inside Paratext 10.
 
-This is a webpack project template pre-configured to build a Platform.Bible extension. It contains the bare minimum of what an extension needs.
+PTXprint is SIL's tool for typesetting Scripture and producing high-quality, print-ready PDFs. This extension brings PTXprint into Paratext 10 so you can lay out and typeset your project without leaving Paratext.
