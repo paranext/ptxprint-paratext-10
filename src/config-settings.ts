@@ -53,12 +53,43 @@ function fontRef(family: string, style: string) {
   return `${family}|${style}|false|false|`;
 }
 
+/** The four font keys for a body text font family: regular, and bold and italic of the same family */
+export function fontValues(family: string): Record<string, string> {
+  if (!family.trim() || /[|\r\n]/.test(family)) throw new Error(`Not a font name: ${family}`);
+  return {
+    'document/fontregular': fontRef(family, ''),
+    'document/fontbold': fontRef(family, 'Bold'),
+    'document/fontitalic': fontRef(family, 'Italic'),
+    'document/fontbolditalic': fontRef(family, 'Bold Italic'),
+  };
+}
+
+/**
+ * Whether a configuration must be given the project's default font before PTXprint prints with it.
+ * PTXprint's window falls back to that font when a configuration has none, but run headless it does
+ * not, and stops without a PDF (docs/ptxprint-issues.md). That is so for a project's first PDF,
+ * when the Default configuration does not exist yet, and after Reset or Let PTXprint choose. A
+ * configuration to be made from a template is left alone: PTXprint chooses its fonts. So is a
+ * locked one.
+ *
+ * @param config The configuration's name
+ * @param cfg The configuration's ptxprint.cfg, as readcfg gives it
+ */
+export function needsProjectFont(
+  config: string,
+  cfg: { exists: boolean; values: Record<string, string> },
+): boolean {
+  if (!cfg.exists) return config === 'Default';
+  return !cfg.values['document/fontregular']?.trim() && !cfg.values['config/pwd']?.trim();
+}
+
 /**
  * The ptxprint.cfg values for Mini-level settings. Bold, italic and bold italic follow the body
  * text font, as decided for Paratext 10, so they are written with it, and only when it changes:
  * otherwise a style PTXprint chose (such as `Medium`) would be lost. An empty body font removes the
- * font keys, so PTXprint chooses: it uses the project's default font from Paratext. An empty value
- * would not do: PTXprint reads it as a font with no name, and stops without a PDF.
+ * font keys, and the next print gives the configuration the project's default font from Paratext
+ * ({@link needsProjectFont}), as PTXprint's window would. An empty value would not do: PTXprint
+ * reads it as a font with no name, and stops without a PDF.
  *
  * @param settings The settings to write
  * @param savedBodyFont The body font family in the file now
@@ -82,11 +113,14 @@ export function toCfgValues(
   };
   const family = settings.bodyFont.trim();
   if (family !== savedBodyFont.trim()) {
-    if (/[|\r\n]/.test(family)) throw new Error(`Not a font name: ${family}`);
-    values['document/fontregular'] = family ? fontRef(family, '') : undefined;
-    values['document/fontbold'] = family ? fontRef(family, 'Bold') : undefined;
-    values['document/fontitalic'] = family ? fontRef(family, 'Italic') : undefined;
-    values['document/fontbolditalic'] = family ? fontRef(family, 'Bold Italic') : undefined;
+    if (family) Object.assign(values, fontValues(family));
+    else
+      Object.assign(values, {
+        'document/fontregular': undefined,
+        'document/fontbold': undefined,
+        'document/fontitalic': undefined,
+        'document/fontbolditalic': undefined,
+      });
   }
   return values;
 }

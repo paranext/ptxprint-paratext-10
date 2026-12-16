@@ -177,6 +177,17 @@ export async function removePaths(...paths: string[]): Promise<void> {
   if (paths.length) await runHelper('fs-helper.js', ['remove', ...paths]);
 }
 
+/** Make an empty ptxprint.cfg for a configuration that has none */
+export async function createPtxprintConfig(projectPath: string, config: string): Promise<void> {
+  await runHelper('fs-helper.js', ['newcfg', projectPath, config]);
+}
+
+/** The project's default font in Paratext (its Settings.xml), or an empty string */
+export async function readProjectDefaultFont(projectPath: string): Promise<string> {
+  const { font } = await runHelper<{ font: string }>('fs-helper.js', ['projectfont', projectPath]);
+  return font;
+}
+
 /** A configuration's ptxprint.cfg as `{ "section/key": "value" }`, or `exists: false` */
 export async function readPtxprintConfig(
   projectPath: string,

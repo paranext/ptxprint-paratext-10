@@ -20,6 +20,12 @@
 //                                           -> {} after setting { "section/key": "value" } in an
 //                                              existing ptxprint.cfg, keeping everything else. A
 //                                              null value removes the key.
+//        fs-helper.js newcfg <projectPath> <config>
+//                                           -> {} after making an empty ptxprint.cfg for a
+//                                              configuration that has none
+//        fs-helper.js projectfont <projectPath>
+//                                           -> { font } with the project's default font in
+//                                              Paratext (Settings.xml), or an empty string
 //        fs-helper.js resetcfg <projectPath> <config>
 //                                           -> {} after emptying a ptxprint.cfg down to its
 //                                              [config] name and version, as PTXprint's Reset does
@@ -330,6 +336,26 @@ function run(mode, target, ...rest) {
       });
       writeCfgValues(configFile(target, rest[0]), updates);
       return {};
+    }
+    if (mode === 'newcfg') {
+      if (findConfigFolder(target, rest[0])) return {};
+      const folder = path.join(target, ...CONFIG_FOLDERS[0], rest[0]);
+      fs.mkdirSync(folder, { recursive: true });
+      fs.writeFileSync(path.join(folder, 'ptxprint.cfg'), '', 'utf8');
+      return {};
+    }
+    if (mode === 'projectfont') {
+      const settingsFile = path.join(target, 'Settings.xml');
+      const settings = fs.existsSync(settingsFile) ? fs.readFileSync(settingsFile, 'utf8') : '';
+      const match = /<DefaultFont>([^<]*)<\/DefaultFont>/.exec(settings);
+      const font = (match ? match[1] : '')
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&quot;/g, '"')
+        .replace(/&apos;/g, "'")
+        .replace(/&amp;/g, '&')
+        .trim();
+      return { font };
     }
     if (mode === 'resetcfg') {
       const file = configFile(target, rest[0]);

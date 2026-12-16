@@ -170,6 +170,43 @@ describe('writecfg', () => {
   });
 });
 
+describe('newcfg', () => {
+  it('makes an empty ptxprint.cfg in shared/ptxprint, which writecfg can then fill', () => {
+    expect(runHelper('newcfg', project, 'Default')).toEqual({});
+    expect(readCfg()).toBe('');
+    runHelper(
+      'writecfg',
+      project,
+      'Default',
+      JSON.stringify({ 'document/fontregular': 'Charis SIL||false|false|' }),
+    );
+    expect(runHelper('readcfg', project, 'Default').values).toEqual({
+      'document/fontregular': 'Charis SIL||false|false|',
+    });
+  });
+
+  it('leaves a configuration that has a ptxprint.cfg as it is', () => {
+    writeCfg(CFG, 'Default', ['local', 'ptxprint']);
+    runHelper('newcfg', project, 'Default');
+    expect(fs.existsSync(cfgPath())).toBe(false);
+  });
+});
+
+describe('projectfont', () => {
+  it("reads the project's default font from Settings.xml", () => {
+    fs.writeFileSync(
+      path.join(project, 'Settings.xml'),
+      '<ScriptureText>\n  <DefaultFont>Noto Sans &amp; Serif</DefaultFont>\n</ScriptureText>',
+    );
+    expect(runHelper('projectfont', project)).toEqual({ font: 'Noto Sans & Serif' });
+  });
+
+  it('gives an empty font for a project with no default font', () => {
+    fs.writeFileSync(path.join(project, 'Settings.xml'), '<ScriptureText />');
+    expect(runHelper('projectfont', project)).toEqual({ font: '' });
+  });
+});
+
 describe('resetcfg', () => {
   it('empties the configuration down to its name and version', () => {
     writeCfg(CFG);

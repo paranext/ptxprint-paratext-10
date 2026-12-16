@@ -53,3 +53,21 @@ When typesetting fails, PTXprint prints the end of XeTeX's log (`runjob.py`, `do
 - Could `attach_console()` open `CONOUT$` with `encoding="utf-8", errors="replace"`?
 - In `main.py`, frozen builds set `sys.stdio = StreamLogger(...)`. `sys.stdio` looks like a typo for `sys.stdout`; with it fixed, these messages would go to the log.
 - The extension now starts PTXprint with `PYTHONUTF8=1` and `PYTHONIOENCODING=utf-8`, which helps only if the frozen build reads those variables. It also reads XeTeX's own log (`local/ptxprint/<config>/<prj>_<config>_<books>_ptxp.log`) for the first `! ` line, so the user sees the real error either way.
+
+## 5. Headless, a configuration with no font stops without a PDF
+
+Run with `-P` on a project that has no `Default` configuration yet, PTXprint (3.1.13 on Windows, 3.1.14 on Linux) prints `Missing font (regular)` to stdout, exits with code 1, and writes nothing to the `--logfile` or XeTeX's log. The configuration it saves on the way has no font keys, so the next run fails the same way. The check is `prePrintChecks` in `texmodel.py`.
+
+PTXprint's window does not have the problem: `loadConfig` in `view.py` (about line 1215) falls back to the project's `DefaultFont` from `Settings.xml` when `bl_fontR` has no value. Headless, the `Default` configuration is never loaded through that path, so the fallback does not run. A configuration made in the window and then cleared of its font keys does get it.
+
+- Could the fallback also run when `-P` prints with a configuration that has no font?
+
+The extension works around this: before printing, it writes the project's default font into a configuration that has no body font (`needsProjectFont` in `src/config-settings.ts`). That covers a project's first PDF, Reset, and Let PTXprint choose. It leaves a configuration to be made from a template alone, since PTXprint chooses those fonts itself.
+
+### Installing PTXprint on Linux from source
+
+The end-to-end test (`.github/workflows/e2e.yml`) installs PTXprint on Ubuntu from a ptx2pdf tag. Three things found while setting it up:
+
+- `pip install git+https://github.com/sillsdev/ptx2pdf@<tag>` leaves out the TeX macros (`paratext2.tex`), so XeTeX stops with ``I can't find file `paratext2.tex'``. An editable install of a checkout (`pip install -e`) works: PTXprint then finds the macros in the checkout's `src` folder.
+- Ubuntu's `fonts-sil-charis` is Charis 6, whose family name is `Charis`, not `Charis SIL`. Projects that name `Charis SIL` (the WEB sample does) need Charis SIL 5 from SIL's site.
+- The WEB sample marks Hebrew words with `\wh`, which PTXprint sets in Ezra SIL (`fonts-sil-ezra`). Without it XeTeX stops on that font.

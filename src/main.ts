@@ -18,9 +18,10 @@ import type {
   PrintResult,
   PrintRunStatus,
 } from 'ptxprint';
-import { toCfgValues, toConfigSettings } from './config-settings';
+import { fontValues, needsProjectFont, toCfgValues, toConfigSettings } from './config-settings';
 import {
   copyFile,
+  createPtxprintConfig,
   deletePtxprintConfig,
   findProjectFolder,
   getTempDir,
@@ -32,6 +33,7 @@ import {
   lockPtxprintConfig,
   openFile,
   readFileBase64,
+  readProjectDefaultFont,
   readPtxprintConfig,
   removePaths,
   resetPtxprintConfig,
@@ -159,10 +161,25 @@ async function getProjectFromWebView(
   return { projectId, scrollGroupScrRef: webViewDefinition.scrollGroupScrRef };
 }
 
+/**
+ * Give a configuration with no body font the project's default font, as PTXprint's window would.
+ * Run headless, PTXprint stops without a PDF instead (see {@link needsProjectFont}).
+ */
+async function giveConfigProjectFont(projectPath: string, config: string) {
+  const cfg = await readPtxprintConfig(projectPath, config);
+  if (!needsProjectFont(config, cfg)) return;
+  const font = await readProjectDefaultFont(projectPath);
+  if (!font) return;
+  if (!cfg.exists) await createPtxprintConfig(projectPath, config);
+  await writePtxprintConfig(projectPath, config, fontValues(font));
+  logger.info(`PTXprint: gave configuration ${config} the project's font, ${font}`);
+}
+
 /** Find the project folder, then print. Never rejects: failures become error results. */
 async function runPrint(request: PrintRequest, files: RunFiles): Promise<PrintResult> {
   try {
     const projectFolder = await findProjectFolder(request.projectId);
+    await giveConfigProjectFont(projectFolder.projectPath, request.config);
     return await printBooks(projectFolder, request, files);
   } catch (error) {
     logger.error(`PTXprint: printing ${JSON.stringify(request)} failed: ${getErrorMessage(error)}`);

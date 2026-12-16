@@ -1,6 +1,12 @@
 import type { MiniSettings } from 'ptxprint';
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_MINI_SETTINGS, toCfgValues, toConfigSettings } from './config-settings';
+import {
+  DEFAULT_MINI_SETTINGS,
+  fontValues,
+  needsProjectFont,
+  toCfgValues,
+  toConfigSettings,
+} from './config-settings';
 
 /** Ptxprint.cfg values as PTXprint writes them, from the WEB sample project */
 const SAVED_VALUES: Record<string, string> = {
@@ -116,5 +122,48 @@ describe('toCfgValues', () => {
 
   it.each(['Charis|SIL', 'Charis\nSIL'])('refuses font name %j', (bodyFont) => {
     expect(() => toCfgValues({ ...SETTINGS, bodyFont }, 'Sarabun')).toThrow('Not a font name');
+  });
+});
+
+describe('fontValues', () => {
+  it('gives regular, bold and italic of one family', () => {
+    expect(fontValues('Charis SIL')).toEqual({
+      'document/fontregular': 'Charis SIL||false|false|',
+      'document/fontbold': 'Charis SIL|Bold|false|false|',
+      'document/fontitalic': 'Charis SIL|Italic|false|false|',
+      'document/fontbolditalic': 'Charis SIL|Bold Italic|false|false|',
+    });
+  });
+
+  it.each(['', 'Charis|SIL'])('refuses font name %j', (family) => {
+    expect(() => fontValues(family)).toThrow('Not a font name');
+  });
+});
+
+describe('needsProjectFont', () => {
+  it('gives the Default configuration the font before its first PDF, when it does not exist', () => {
+    expect(needsProjectFont('Default', { exists: false, values: {} })).toBe(true);
+  });
+
+  it('leaves a configuration still to be made from a template to PTXprint', () => {
+    expect(needsProjectFont('Booklet', { exists: false, values: {} })).toBe(false);
+  });
+
+  it.each<Record<string, string>>([
+    {},
+    { 'document/fontregular': '' },
+    { 'document/fontregular': '  ' },
+  ])('gives a configuration with no body font (%j) the font', (values) => {
+    expect(needsProjectFont('Booklet', { exists: true, values })).toBe(true);
+  });
+
+  it('leaves a configuration with a body font alone', () => {
+    expect(needsProjectFont('Default', { exists: true, values: SAVED_VALUES })).toBe(false);
+  });
+
+  it('leaves a locked configuration alone', () => {
+    expect(needsProjectFont('Default', { exists: true, values: { 'config/pwd': 'abc=' } })).toBe(
+      false,
+    );
   });
 });
