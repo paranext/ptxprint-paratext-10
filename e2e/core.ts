@@ -7,7 +7,8 @@ export const REPO_DIR = path.resolve(__dirname, '..');
 
 /**
  * The paranext-core checkout: `PARANEXT_CORE_DIR`, or `../paranext-core` beside this repo. Resolved
- * through junctions and links, because core's dev server serves nothing when started from one.
+ * through junctions and links, as `scripts/start-core.cjs` does: core misbehaves when run from
+ * one.
  */
 export function getCoreDir(): string {
   const coreDir = process.env.PARANEXT_CORE_DIR ?? path.resolve(REPO_DIR, '../paranext-core');
@@ -31,5 +32,5 @@ export function getCoreSettingsPath(coreDir: string): string {
 /** The WebSocket port the app's services talk on. Only one app can run at a time. */
 export const WEBSOCKET_PORT = 8876;
 
-/** The port core's renderer dev server serves the app's window from */
+/** The port the app, run in development, loads its window from */
 export const RENDERER_PORT = 1212;

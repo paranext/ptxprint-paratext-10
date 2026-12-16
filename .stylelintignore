@@ -33,3 +33,8 @@ temp-build
 package-lock.json
 
 # #endregion
+
+# End-to-end test output
+e2e/test-results
+e2e/playwright-report
+e2e/logs

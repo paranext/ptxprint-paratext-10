@@ -30,9 +30,9 @@ It needs:
 - the fonts the sample project uses: Charis SIL and Ezra SIL
 - Platform.Bible not running: the test starts its own, and only one can hold the app's ports
 
-Then `npm run test:e2e`. The first run builds core's development bundles and its bundled extensions, so it takes several minutes.
+Then `npm run test:e2e`. The first run builds core's main and preload bundles, its renderer and its bundled extensions, so it takes several minutes.
 
-The test starts core's renderer dev server and stops it at the end, unless one was already running. It runs the app with a profile, project folder and temp folder of its own, and deletes them after. It sets a few settings in core's `dev-appdata/data/settings.json` so the first-run wizard stays away, and puts the file back after; a run that was killed puts it back at the start of the next run. Its output is in `e2e/test-results`, `e2e/playwright-report` (with the PDFs and page images) and `e2e/logs`.
+The app runs in development, and loads its window from port 1212. The test serves core's built renderer there, not core's dev server, which also runs webpack watchers that take more memory than a CI runner has; a dev server already running is used as it is. With a Debug build of core's C# (`dotnet build c-sharp/ParanextDataProvider.csproj`), the app runs it without `dotnet watch`, for the same reason. It runs the app with a profile, project folder and temp folder of its own, and deletes them after. It sets a few settings in core's `dev-appdata/data/settings.json` so the first-run wizard stays away, and puts the file back after; a run that was killed puts it back at the start of the next run. Its output is in `e2e/test-results`, `e2e/playwright-report` (with the PDFs and page images) and `e2e/logs`.
 
 ## In CI
 

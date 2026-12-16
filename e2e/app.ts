@@ -81,6 +81,9 @@ export async function launchApp(): Promise<LaunchedApp> {
     TEMP: tempDir,
     TMP: tempDir,
   });
+  // With a Debug build of core's C# there, the app runs it as it is instead of under `dotnet
+  // watch`, whose compiler and file watcher take memory a small CI runner does not have
+  if (fs.existsSync(path.join(coreDir, 'c-sharp', 'bin', 'Debug'))) env.PT_DOTNET_NO_WATCH = 'true';
 
   const app = await electron.launch({
     executablePath: getElectronPath(coreDir),

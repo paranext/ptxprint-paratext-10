@@ -1,11 +1,11 @@
 /**
- * Gets paranext-core ready to launch in development, as its own end-to-end tests do: its main and
- * preload bundles and bundled extensions built, and its renderer dev server serving the window.
- * Also sets the settings that keep the first-run wizard out of the way, and puts the developer's
- * own settings back afterwards.
+ * Gets paranext-core ready to launch in development: its main and preload bundles and bundled
+ * extensions built, and its renderer built and served where the window loads it from. Also sets the
+ * settings that keep the first-run wizard out of the way, and puts the developer's own settings
+ * back afterwards.
  */
-/* eslint-disable no-console -- it reports what it builds and starts, which can take minutes */
-import { execSync, spawn } from 'child_process';
+/* eslint-disable no-console -- it reports what it builds, which can take minutes */
+import { execSync } from 'child_process';
 import fs from 'fs';
 import http from 'http';
 import net from 'net';
@@ -25,9 +25,27 @@ const SETTINGS = {
   'platform.internetUseChoiceAsked': true,
 };
 
-const RENDERER_START_TIMEOUT_MS = 5 * 60_000;
-/** The renderer's first build, which can take minutes on a cold cache */
-const RENDERER_BUILD_TIMEOUT_MS = 10 * 60_000;
+/** Content types of the files in core's renderer build */
+const CONTENT_TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json',
+  '.map': 'application/json',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.ico': 'image/x-icon',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.ttf': 'font/ttf',
+  '.wasm': 'application/wasm',
+  '.txt': 'text/plain; charset=utf-8',
+};
+
+/** Both loopback addresses: the window loads `localhost`, which can resolve to either */
+const LOOPBACK_ADDRESSES = ['127.0.0.1', '::1'];
 
 function isPortInUse(port: number): Promise<boolean> {
   return new Promise((resolve) => {
@@ -36,65 +54,6 @@ function isPortInUse(port: number): Promise<boolean> {
     server.once('listening', () => server.close(() => resolve(false)));
     server.listen(port);
   });
-}
-
-/**
- * Both loopback addresses: the dev server binds `localhost`, which can be IPv6 only, and Node can
- * resolve `localhost` to IPv4 only, so a connection by name can be refused while the server runs
- */
-const LOOPBACK_ADDRESSES = ['127.0.0.1', '::1'];
-
-function canConnect(port: number, host: string): Promise<boolean> {
-  return new Promise((resolve) => {
-    const socket = net.createConnection(port, host);
-    socket.once('connect', () => {
-      socket.destroy();
-      resolve(true);
-    });
-    socket.once('error', () => {
-      socket.destroy();
-      resolve(false);
-    });
-  });
-}
-
-/**
- * The HTTP status of a GET. With `http`, not `fetch`: `fetch` gives up on a response whose headers
- * take more than five minutes.
- */
-function getStatus(
-  host: string,
-  port: number,
-  urlPath: string,
-  timeoutMs: number,
-): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const request = http.get({ host, port, path: urlPath, timeout: timeoutMs }, (response) => {
-      response.resume();
-      resolve(response.statusCode ?? 0);
-    });
-    request.once('timeout', () =>
-      request.destroy(new Error(`No answer from ${urlPath} within ${timeoutMs / 1000} s`)),
-    );
-    request.once('error', reject);
-  });
-}
-
-/** Waits until something listens on the port. Returns the loopback address it answered on. */
-async function waitForPort(port: number, timeoutMs: number): Promise<string> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    // Each try must end before the next starts
-    // eslint-disable-next-line no-await-in-loop
-    const results = await Promise.all(LOOPBACK_ADDRESSES.map((host) => canConnect(port, host)));
-    const openAt = LOOPBACK_ADDRESSES.find((_host, index) => results[index]);
-    if (openAt) return openAt;
-    // eslint-disable-next-line no-await-in-loop
-    await new Promise((resolve) => {
-      setTimeout(resolve, 1000);
-    });
-  }
-  throw new Error(`Nothing listened on port ${port} within ${timeoutMs / 1000} s`);
 }
 
 function newestChange(folder: string): number {
@@ -109,22 +68,32 @@ function newestChange(folder: string): number {
     );
 }
 
-/** Builds core's main and preload bundles when they are missing or older than core's code */
-function buildCoreBundles(coreDir: string) {
+/** Runs a core build script when its output is missing or older than the folders it is built from */
+function buildIfStale(coreDir: string, output: string, script: string, sources: string[]) {
+  const outputPath = path.join(coreDir, output);
   const sourceChanged = Math.max(
-    ...['src/main', 'src/node', 'src/shared', 'src/extension-host'].map((folder) =>
-      newestChange(path.join(coreDir, folder)),
-    ),
+    ...sources.map((folder) => newestChange(path.join(coreDir, folder))),
   );
-  [
-    { bundle: '.erb/dll/main.bundle.dev.js', script: 'prestart' },
-    { bundle: '.erb/dll/preload.js', script: 'build:preload:dev' },
-  ].forEach(({ bundle, script }) => {
-    const bundlePath = path.join(coreDir, bundle);
-    if (fs.existsSync(bundlePath) && fs.statSync(bundlePath).mtimeMs >= sourceChanged) return;
-    console.log(`Building core's ${bundle}`);
-    execSync(`npm run ${script}`, { cwd: coreDir, stdio: 'inherit' });
-  });
+  if (fs.existsSync(outputPath) && fs.statSync(outputPath).mtimeMs >= sourceChanged) return;
+  console.log(`Building core's ${output}`);
+  execSync(`npm run ${script}`, { cwd: coreDir, stdio: 'inherit' });
+}
+
+/**
+ * Builds core's main and preload bundles for development, and its renderer for production. The
+ * renderer is served as built files, not by core's dev server: that one also runs webpack watchers
+ * over the preload and every bundled extension, which take more memory than a small runner has.
+ */
+function buildCoreBundles(coreDir: string) {
+  const mainSources = ['src/main', 'src/node', 'src/shared', 'src/extension-host'];
+  buildIfStale(coreDir, '.erb/dll/main.bundle.dev.js', 'prestart', mainSources);
+  buildIfStale(coreDir, '.erb/dll/preload.js', 'build:preload:dev', mainSources);
+  buildIfStale(coreDir, 'release/app/dist/renderer/index.html', 'build:renderer', [
+    'src/renderer',
+    'src/shared',
+    'lib/platform-bible-react/dist',
+    'lib/platform-bible-utils/dist',
+  ]);
 }
 
 /** Sets {@link SETTINGS}, keeping the file as it was to put back */
@@ -145,54 +114,48 @@ function pinSettings(settingsPath: string): () => void {
   };
 }
 
-/** Stops a process and the processes it started */
-function stopProcessTree(pid: number) {
-  try {
-    if (process.platform === 'win32') execSync(`taskkill /pid ${pid} /T /F`, { stdio: 'ignore' });
-    // Started detached, so it leads a process group that its children are in
-    else process.kill(-pid, 'SIGTERM');
-  } catch {
-    // Already stopped
-  }
+/** Starts an HTTP server on one address, or gives `undefined` if the machine lacks that address */
+function listen(server: http.Server, host: string): Promise<http.Server | undefined> {
+  return new Promise((resolve, reject) => {
+    server.once('error', (error: Error & { code?: string }) => {
+      // A machine without IPv6 has no ::1
+      if (error.code === 'EADDRNOTAVAIL') resolve(undefined);
+      else reject(error);
+    });
+    server.listen(RENDERER_PORT, host, () => resolve(server));
+  });
 }
 
-/** Starts core's renderer dev server, unless one is running. Returns what stops it. */
-async function startRenderer(coreDir: string, logPath: string): Promise<() => void> {
+/**
+ * Serves core's built renderer where the app, started in development, loads its window from. A path
+ * that is not a file gets `index.html`, as from the dev server. Uses a renderer dev server that is
+ * already running instead. Returns what stops the server.
+ */
+async function serveRenderer(coreDir: string): Promise<() => void> {
   if (await isPortInUse(RENDERER_PORT)) {
-    console.log(`Using the renderer dev server already on port ${RENDERER_PORT}`);
+    console.log(`Using the renderer already served on port ${RENDERER_PORT}`);
     return () => {};
   }
-  console.log(`Starting core's renderer dev server; its output is in ${logPath}`);
-  fs.mkdirSync(path.dirname(logPath), { recursive: true });
-  const log = fs.openSync(logPath, 'w');
-  const env: Record<string, string | undefined> = { ...process.env, SKIP_START_MAIN: '1' };
-  // Electron would start as plain Node with this set
-  delete env.ELECTRON_RUN_AS_NODE;
-  const server = spawn('npm run start:renderer', {
-    cwd: coreDir,
-    shell: true,
-    stdio: ['ignore', log, log],
-    detached: process.platform !== 'win32',
-    windowsHide: true,
-    env,
-  });
-  fs.closeSync(log);
-  server.unref();
-  const stop = () => {
-    if (server.pid) stopProcessTree(server.pid);
+  const rendererDir = path.join(coreDir, 'release', 'app', 'dist', 'renderer');
+  const handle = (request: http.IncomingMessage, response: http.ServerResponse) => {
+    const urlPath = decodeURIComponent(new URL(request.url ?? '/', 'http://localhost').pathname);
+    let filePath = path.join(rendererDir, path.normalize(urlPath));
+    if (
+      !filePath.startsWith(rendererDir + path.sep) ||
+      !fs.existsSync(filePath) ||
+      !fs.statSync(filePath).isFile()
+    )
+      filePath = path.join(rendererDir, 'index.html');
+    response.writeHead(200, {
+      'Content-Type': CONTENT_TYPES[path.extname(filePath)] ?? 'application/octet-stream',
+    });
+    fs.createReadStream(filePath).pipe(response);
   };
-  try {
-    const host = await waitForPort(RENDERER_PORT, RENDERER_START_TIMEOUT_MS);
-    // The dev server listens before its first build is done, and holds requests until it is. A
-    // window loaded before then waits, and can outlast the test's launch timeout.
-    console.log("Waiting for core's renderer to build");
-    const status = await getStatus(host, RENDERER_PORT, '/index.html', RENDERER_BUILD_TIMEOUT_MS);
-    if (status !== 200) throw new Error(`The renderer dev server answered ${status}`);
-  } catch (error) {
-    stop();
-    throw error;
-  }
-  return stop;
+  const servers = await Promise.all(
+    LOOPBACK_ADDRESSES.map((host) => listen(http.createServer(handle), host)),
+  );
+  console.log(`Serving core's renderer from ${rendererDir}`);
+  return () => servers.forEach((server) => server?.close());
 }
 
 export default async function globalSetup(): Promise<() => void> {
@@ -205,8 +168,6 @@ export default async function globalSetup(): Promise<() => void> {
     throw new Error('The extension is not built. Run `npm run build` first.');
 
   buildCoreBundles(coreDir);
-  // Built before the dev server starts, as core's tests do: the dev server also watches and
-  // rebuilds them, and a rebuild during the test restarts every extension
   console.log("Building core's extensions");
   execSync('npm run build:extensions', {
     cwd: coreDir,
@@ -217,10 +178,7 @@ export default async function globalSetup(): Promise<() => void> {
   const restoreSettings = pinSettings(getCoreSettingsPath(coreDir));
   let stopRenderer: () => void;
   try {
-    stopRenderer = await startRenderer(
-      coreDir,
-      path.join(REPO_DIR, 'e2e', 'logs', 'renderer-dev-server.log'),
-    );
+    stopRenderer = await serveRenderer(coreDir);
   } catch (error) {
     restoreSettings();
     throw error;

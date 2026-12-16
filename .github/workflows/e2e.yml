@@ -41,6 +41,17 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
+      # Building core's bundled extensions takes more memory than a private repository's runner
+      # has (7 GB). Out of memory, the runner is shut down part way, with no error of its own.
+      - name: Add swap
+        run: |
+          free -h
+          sudo fallocate -l 12G /mnt/e2e.swap
+          sudo chmod 600 /mnt/e2e.swap
+          sudo mkswap /mnt/e2e.swap
+          sudo swapon /mnt/e2e.swap
+          free -h
+
       - name: Checkout git repo
         uses: actions/checkout@v7
         with:
@@ -100,7 +111,7 @@ jobs:
         working-directory: paranext-core
         run: npm ci
 
-      # The app starts it with `dotnet watch`; built now, the first launch does not wait for it
+      # A Debug build here makes the test run it as it is, not under `dotnet watch` (e2e/app.ts)
       - name: Build paranext-core's data provider
         working-directory: paranext-core
         run: dotnet build c-sharp/ParanextDataProvider.csproj
@@ -120,7 +131,11 @@ jobs:
 
       - name: Run the end-to-end test
         working-directory: extension-repo
-        run: xvfb-run --auto-servernum npm run test:e2e
+        # Memory use every 15 s in the job log: if the runner is shut down for lack of memory, no
+        # artifact is uploaded
+        run: |
+          vmstat -t -S M 15 &
+          xvfb-run --auto-servernum npm run test:e2e
 
       - name: Upload the test's PDFs, page images and trace
         if: ${{ !cancelled() }}
