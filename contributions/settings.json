@@ -1,1 +1,12 @@
-[]
+[
+  {
+    "label": "%settings_ptxprint_group_label%",
+    "properties": {
+      "ptxprint.ptxprintPath": {
+        "label": "%settings_ptxprint_ptxprintPath_label%",
+        "description": "%settings_ptxprint_ptxprintPath_description%",
+        "default": ""
+      }
+    }
+  }
+]

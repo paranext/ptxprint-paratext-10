@@ -1,6 +1,11 @@
 {
   "metadata": {},
   "localizedStrings": {
-    "en": {}
+    "en": {
+      "%ptxprint_print%": "Print",
+      "%settings_ptxprint_group_label%": "PTXprint",
+      "%settings_ptxprint_ptxprintPath_label%": "PTXprint program",
+      "%settings_ptxprint_ptxprintPath_description%": "Full path to the PTXprint program. Leave empty to use C:\\Program Files\\PTXprint\\PTXprint.exe on Windows, or ptxprint on the PATH on other systems."
+    }
   }
 }

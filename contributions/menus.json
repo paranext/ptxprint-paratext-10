@@ -7,7 +7,17 @@
   "defaultWebViewTopMenu": {
     "columns": {},
     "groups": {},
-    "items": []
+    "items": [
+      {
+        "label": "%ptxprint_print%",
+        "localizeNotes": "Scripture editor top menu > Project > Print. Makes a PDF of the project with PTXprint.",
+        "iconNameBefore": "printer",
+        "group": "platform.projectTop",
+        "order": 10,
+        "command": "ptxprint.printProject",
+        "when": "!platform.project.{projectId}.isResource"
+      }
+    ]
   },
   "defaultWebViewContextMenu": {
     "groups": {},
