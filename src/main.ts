@@ -5,34 +5,46 @@ import type {
   OpenWebViewOptions,
   SavedWebViewDefinition,
   ScrollGroupScrRef,
+  SingleMethodDocumentation,
   WebViewDefinition,
 } from '@papi/core';
-import { getErrorMessage, newGuid, PlatformEventEmitter } from 'platform-bible-utils';
+import { getErrorMessage, newGuid } from 'platform-bible-utils';
 import type {
+  ConfigSettings,
   Layout,
+  LockResult,
+  MiniSettings,
   PrintRequest,
-  PrintRequestedEvent,
   PrintResult,
   PrintRunStatus,
 } from 'ptxprint';
+import { toCfgValues, toConfigSettings } from './config-settings';
 import {
   copyFile,
+  deletePtxprintConfig,
   findProjectFolder,
   getTempDir,
   initializeNodeHelpers,
   joinPath,
+  listInstalledFonts,
   listPtxprintConfigs,
   listPtxprintTemplates,
+  lockPtxprintConfig,
+  openFile,
   readFileBase64,
+  readPtxprintConfig,
   removePaths,
+  resetPtxprintConfig,
   showSavePdfDialog,
+  writePtxprintConfig,
 } from './node-helpers';
-import { getPtxprintPath, printBook, RunFiles } from './ptxprint';
-import previewWebView from './preview.web-view?inline';
+import { getPtxprintPath, printBooks, readLogTail, RunFiles } from './ptxprint';
+import exportWebView from './export.web-view?inline';
 import tailwindStyles from './tailwind.css?inline';
 
-const PREVIEW_WEB_VIEW_TYPE = 'ptxprint.preview';
+const EXPORT_WEB_VIEW_TYPE = 'ptxprint.export';
 const DEFAULT_CONFIG = 'Default';
+const TITLE_KEY = '%ptxprint_export_tabTitle%';
 
 /** How long `getPrintStatus` waits for a run to finish before answering `running` */
 const STATUS_WAIT_MS = 10_000;
@@ -45,12 +57,12 @@ type PrintRun = {
 };
 
 /**
- * Print runs by run ID. A print session is one preview web view: when it prints again its earlier
- * runs are deleted, and when it closes all its files are. The preview holds only the run ID.
+ * Print runs by run ID. A print session is one export web view: when it prints again its earlier
+ * runs are deleted, and when it closes all its files are. The web view holds only the run ID.
  */
 const printRuns = new Map<string, PrintRun>();
 
-/** Run IDs of each session, by session ID (the preview web view's ID) */
+/** Run IDs of each session, by session ID (the export web view's ID) */
 const sessions = new Map<string, string[]>();
 
 let tempRootPromise: Promise<string> | undefined;
@@ -89,91 +101,77 @@ async function endSession(sessionId: string) {
 }
 
 /**
- * The last print queued for each project. Prints of one project run one at a time, because they
- * write the same files.
+ * The last job queued for each project. Prints and configuration changes of one project run one at
+ * a time, because they read and write the same files.
  */
-const lastPrintByProject = new Map<string, Promise<unknown>>();
+const lastJobByProject = new Map<string, Promise<unknown>>();
 
-/** What the preview web view is opened with. Saved in its web view state. */
-interface PreviewOptions extends OpenWebViewOptions {
-  projectId?: string;
-  book?: string;
-  /** The chapter the editor was on, offered when printing one chapter */
-  chapter?: number;
-  title?: string;
-  /** The editor's scroll group, so the preview knows which book the editor is on */
-  scrollGroupScrRef?: ScrollGroupScrRef;
-  /** Set when opened from Project > Print: the preview prints `book` once for this request */
-  printRequestId?: string;
+/** Run `job` after the project's earlier jobs, whether they succeeded or not */
+function queueForProject<T>(projectId: string, job: () => Promise<T>): Promise<T> {
+  const previous = lastJobByProject.get(projectId) ?? Promise.resolve();
+  const next = previous.then(job, job);
+  lastJobByProject.set(
+    projectId,
+    next.catch(() => undefined),
+  );
+  return next;
 }
 
-const previewWebViewProvider: IWebViewProvider = {
+/** What the export web view is opened with. Saved in its web view state. */
+interface ExportOptions extends OpenWebViewOptions {
+  projectId?: string;
+  /** The editor's scroll group, so the panel knows which book the editor is on */
+  scrollGroupScrRef?: ScrollGroupScrRef;
+}
+
+const exportWebViewProvider: IWebViewProvider = {
   async getWebView(
     savedWebView: SavedWebViewDefinition,
-    openWebViewOptions: PreviewOptions,
+    openWebViewOptions: ExportOptions,
   ): Promise<WebViewDefinition | undefined> {
-    if (savedWebView.webViewType !== PREVIEW_WEB_VIEW_TYPE)
+    if (savedWebView.webViewType !== EXPORT_WEB_VIEW_TYPE)
       throw new Error(
-        `${PREVIEW_WEB_VIEW_TYPE} provider received request to provide a ${savedWebView.webViewType} web view`,
+        `${EXPORT_WEB_VIEW_TYPE} provider received request to provide a ${savedWebView.webViewType} web view`,
       );
-    const { projectId, book, chapter, title, scrollGroupScrRef, printRequestId } =
-      openWebViewOptions;
-    // Opened from Project > Print: the preview prints this book once. An open preview gets the same
-    // request through the `ptxprint.printRequested` event instead, because the platform does
-    // not ask the provider again when it reuses a web view.
-    const printRequest: Omit<PrintRequestedEvent, 'webViewId'> | undefined =
-      printRequestId && book ? { requestId: printRequestId, book, chapter } : undefined;
+    const projectId = openWebViewOptions.projectId ?? savedWebView.projectId;
+    const title = projectId
+      ? await papi.localization.getLocalizedProjectTitle({ localizeKey: TITLE_KEY, projectId })
+      : savedWebView.title;
     return {
       ...savedWebView,
-      title: title ?? savedWebView.title ?? 'PTXprint',
-      projectId: projectId ?? savedWebView.projectId,
-      scrollGroupScrRef: scrollGroupScrRef ?? savedWebView.scrollGroupScrRef,
-      content: previewWebView,
+      title: title ?? 'PTXprint',
+      projectId,
+      scrollGroupScrRef: openWebViewOptions.scrollGroupScrRef ?? savedWebView.scrollGroupScrRef,
+      content: exportWebView,
       styles: tailwindStyles,
-      state: {
-        ...savedWebView.state,
-        ...(printRequest ? { printRequest } : {}),
-      },
     };
   },
 };
 
-/** Resolve the project id and current verse of the web view the Print menu item was selected in. */
-async function getProjectFromWebView(webViewId: string | undefined): Promise<
-  | {
-      projectId: string;
-      book?: string;
-      chapter?: number;
-      scrollGroupScrRef?: ScrollGroupScrRef;
-    }
-  | undefined
-> {
+/** Resolve the project id and scroll group of the web view the menu item was chosen in */
+async function getProjectFromWebView(
+  webViewId: string | undefined,
+): Promise<{ projectId: string; scrollGroupScrRef?: ScrollGroupScrRef } | undefined> {
   if (!webViewId) return undefined;
   const webViewDefinition = await papi.webViews.getOpenWebViewDefinition(webViewId);
   const projectId = webViewDefinition?.projectId;
   if (!projectId) return undefined;
-
-  const { scrollGroupScrRef } = webViewDefinition;
-  const scrRef =
-    typeof scrollGroupScrRef === 'number'
-      ? await papi.scrollGroups.getScrRef(scrollGroupScrRef)
-      : scrollGroupScrRef;
-  return { projectId, book: scrRef?.book, chapter: scrRef?.chapterNum, scrollGroupScrRef };
+  return { projectId, scrollGroupScrRef: webViewDefinition.scrollGroupScrRef };
 }
 
 /** Find the project folder, then print. Never rejects: failures become error results. */
 async function runPrint(request: PrintRequest, files: RunFiles): Promise<PrintResult> {
   try {
     const projectFolder = await findProjectFolder(request.projectId);
-    return await printBook(projectFolder, request, files);
+    return await printBooks(projectFolder, request, files);
   } catch (error) {
     logger.error(`PTXprint: printing ${JSON.stringify(request)} failed: ${getErrorMessage(error)}`);
     return {
-      book: request.book,
-      chapter: request.chapter,
+      books: request.books,
+      range: request.range,
       config: request.config,
       status: 'error',
-      message: `Could not print: ${getErrorMessage(error)}`,
+      message: `Could not make the PDF: ${getErrorMessage(error)}`,
       logFile: '',
       logTail: [],
     };
@@ -184,9 +182,13 @@ async function startPrint(request: PrintRequest): Promise<string> {
   // The session ID names a temp folder, so it must be a plain ID
   if (!/^[\w-]+$/.test(request.sessionId))
     throw new Error(`Not a valid print session ID: ${request.sessionId}`);
+  if (!request.books.length || request.books.some((book) => !/^[A-Z0-9]{3}$/.test(book)))
+    throw new Error(`Not a valid book list: ${request.books.join(' ')}`);
+  if (request.range && (request.books.length !== 1 || !/^[\d:\-, ]+$/.test(request.range)))
+    throw new Error(`Not a valid range: ${request.range}`);
   await startupCleanup;
 
-  // A session shows one print at a time, so the earlier ones' files can go
+  // A session shows one PDF at a time, so the earlier ones' files can go
   const earlierRunIds = sessions.get(request.sessionId) ?? [];
   earlierRunIds.forEach((runId) => {
     discardRun(runId).catch((error) =>
@@ -199,9 +201,7 @@ async function startPrint(request: PrintRequest): Promise<string> {
     folder: joinPath(await getTempRoot(), request.sessionId),
     baseName: runId,
   };
-  const previous = lastPrintByProject.get(request.projectId) ?? Promise.resolve();
-  const result = previous.then(() => runPrint(request, files));
-  lastPrintByProject.set(request.projectId, result);
+  const result = queueForProject(request.projectId, () => runPrint(request, files));
   printRuns.set(runId, { sessionId: request.sessionId, files, result });
   sessions.set(request.sessionId, [runId]);
   return runId;
@@ -216,15 +216,20 @@ async function getPrintStatus(runId: string): Promise<PrintRunStatus> {
   });
   const result = await Promise.race([run.result, timeout]);
   clearTimeout(timer);
-  return result ? { state: 'done', result } : { state: 'running' };
+  if (result) return { state: 'done', result };
+  // Show PTXprint's latest log line while it works. The log may not exist yet.
+  const logFile = joinPath(run.files.folder, `${run.files.baseName}.log`);
+  const lastLines = await readLogTail(logFile).catch(() => []);
+  const progress = lastLines.at(-1)?.replace(/^.*?(INFO|WARNING|ERROR)\s*[:-]?\s*/, '');
+  return { state: 'running', progress: progress?.slice(0, 200) };
 }
 
 /** The finished result of a run that made a PDF, or an error saying why there is none */
 async function getPdfResult(runId: string): Promise<PrintResult & { pdfPath: string }> {
   const run = printRuns.get(runId);
-  if (!run) throw new Error('This print is no longer available. Print again.');
+  if (!run) throw new Error('This PDF is no longer available. Create it again.');
   const result = await run.result;
-  if (!result.pdfPath) throw new Error('This print did not make a PDF.');
+  if (!result.pdfPath) throw new Error('This run did not make a PDF.');
   return { ...result, pdfPath: result.pdfPath };
 }
 
@@ -241,8 +246,13 @@ async function savePdf(runId: string): Promise<string | undefined> {
   return destination;
 }
 
-/** Tells an open preview to print. Set up in `activate`. */
-let printRequestedEmitter: PlatformEventEmitter<PrintRequestedEvent> | undefined;
+async function openPdf(runId: string): Promise<void> {
+  await openFile((await getPdfResult(runId)).pdfPath, 'open');
+}
+
+async function printPdf(runId: string): Promise<void> {
+  await openFile((await getPdfResult(runId)).pdfPath, 'print');
+}
 
 async function getLayouts(projectId: string): Promise<Layout[]> {
   let configs: string[] = [];
@@ -279,43 +289,110 @@ async function getLayouts(projectId: string): Promise<Layout[]> {
   return [...configLayouts, ...newTemplates];
 }
 
-async function printProject(webViewId?: string): Promise<string | undefined> {
+async function getProjectPath(projectId: string) {
+  return (await findProjectFolder(projectId)).projectPath;
+}
+
+async function getConfigSettings(projectId: string, config: string): Promise<ConfigSettings> {
+  const { exists, values } = await readPtxprintConfig(await getProjectPath(projectId), config);
+  return toConfigSettings(exists, values);
+}
+
+async function saveConfigSettings(
+  projectId: string,
+  config: string,
+  settings: MiniSettings,
+): Promise<void> {
+  await queueForProject(projectId, async () => {
+    const projectPath = await getProjectPath(projectId);
+    const current = await readPtxprintConfig(projectPath, config);
+    if (!current.exists)
+      throw new Error(
+        `The configuration ${config} has no settings yet. Create a PDF with it first.`,
+      );
+    const saved = toConfigSettings(true, current.values);
+    if (saved.locked)
+      throw new Error(`The configuration ${config} is locked. Unlock it to change its settings.`);
+    await writePtxprintConfig(projectPath, config, toCfgValues(settings, saved.settings.bodyFont));
+  });
+  logger.info(`PTXprint: saved settings of ${config} in project ${projectId}`);
+}
+
+async function resetConfig(projectId: string, config: string): Promise<void> {
+  await queueForProject(projectId, async () =>
+    resetPtxprintConfig(await getProjectPath(projectId), config),
+  );
+}
+
+async function deleteConfig(projectId: string, config: string): Promise<void> {
+  if (config === DEFAULT_CONFIG) throw new Error('The Default configuration cannot be deleted.');
+  await queueForProject(projectId, async () =>
+    deletePtxprintConfig(await getProjectPath(projectId), config),
+  );
+}
+
+async function lockConfig(
+  projectId: string,
+  config: string,
+  password: string,
+): Promise<LockResult> {
+  if (config === DEFAULT_CONFIG) throw new Error('The Default configuration cannot be locked.');
+  return queueForProject(projectId, async () =>
+    lockPtxprintConfig(await getProjectPath(projectId), config, password),
+  );
+}
+
+let fontsPromise: Promise<string[]> | undefined;
+
+/** The installed fonts, listed once per session. A failed listing is tried again next time. */
+function getFonts(): Promise<string[]> {
+  fontsPromise ??= listInstalledFonts().catch((error) => {
+    fontsPromise = undefined;
+    throw error;
+  });
+  return fontsPromise;
+}
+
+async function exportPdf(webViewId?: string): Promise<string | undefined> {
   const project = await getProjectFromWebView(webViewId);
   if (!project) {
     logger.warn(`PTXprint: no project found for web view ${webViewId}`);
     return undefined;
   }
-  const { projectId, book, chapter, scrollGroupScrRef } = project;
-  if (!book) {
-    logger.warn(`PTXprint: could not tell which book is open in web view ${webViewId}`);
-    return undefined;
-  }
-
-  const projectName =
-    (await papi.projectDataProviders
-      .get('platform.base', projectId)
-      .then((pdp) => pdp.getSetting('platform.name'))
-      .catch(() => undefined)) ?? projectId;
-  const requestId = newGuid();
-  const options: PreviewOptions = {
-    projectId,
-    book,
-    chapter,
-    title: `Print: ${projectName}`,
-    scrollGroupScrRef,
-    printRequestId: requestId,
-  };
-  // Open beside the editor Print was selected in, reusing the project's preview if it is open
-  const previewId = await papi.webViews.openWebView(
-    PREVIEW_WEB_VIEW_TYPE,
+  const { projectId, scrollGroupScrRef } = project;
+  const options: ExportOptions = { projectId, scrollGroupScrRef };
+  // Open beside the editor the menu item was chosen in, reusing the project's panel if it is open.
+  // The panel shares the editor's scroll group, so it knows the editor's book without being told.
+  return papi.webViews.openWebView(
+    EXPORT_WEB_VIEW_TYPE,
     { type: 'panel', direction: 'right', targetTabId: webViewId },
     { ...options, existingId: '?', existingProjectId: projectId },
   );
-  // A reused preview did not get the options above, so tell it what to print. A new one ignores
-  // this, because it has the same request ID in its state.
-  if (previewId) printRequestedEmitter?.emit({ webViewId: previewId, requestId, book, chapter });
-  return previewId;
 }
+
+/** A command's documentation for the network: its summary, its string parameters and its result */
+function describe(
+  summary: string,
+  params: [string, string][],
+  result: string,
+): SingleMethodDocumentation {
+  return {
+    method: {
+      summary,
+      params: params.map(([name, paramSummary]) => ({
+        name,
+        required: true,
+        summary: paramSummary,
+        schema: { type: 'string' },
+      })),
+      result: { name: 'return value', summary: result, schema: {} },
+    },
+  };
+}
+
+const PROJECT_ID: [string, string] = ['projectId', 'The project ID'];
+const CONFIG: [string, string] = ['config', 'The PTXprint configuration name'];
+const RUN_ID: [string, string] = ['runId', 'The run ID from ptxprint.startPrint'];
 
 export async function activate(context: ExecutionActivationContext) {
   logger.debug('PTXprint is activating!');
@@ -328,160 +405,121 @@ export async function activate(context: ExecutionActivationContext) {
       logger.warn(`PTXprint: could not delete old temp files: ${getErrorMessage(error)}`),
     );
 
-  const printRequestedEmitterPromise = papi.network.createNetworkEventEmitterAsync(
-    'ptxprint.printRequested',
-    {
-      notification: {
-        summary: 'Asks an open PTXprint preview to print a book',
-        params: [],
-      },
-    },
-  );
-
-  // Closing a preview ends its print session
+  // Closing the export panel ends its print session and deletes its PDFs
   const closeSubscription = papi.webViews.onDidCloseWebView(({ webView }) => {
-    if (webView.webViewType !== PREVIEW_WEB_VIEW_TYPE) return;
+    if (webView.webViewType !== EXPORT_WEB_VIEW_TYPE) return;
     endSession(webView.id).catch((error) =>
       logger.warn(`PTXprint: could not end print session ${webView.id}: ${getErrorMessage(error)}`),
     );
   });
 
-  const previewProviderPromise = papi.webViewProviders.registerWebViewProvider(
-    PREVIEW_WEB_VIEW_TYPE,
-    previewWebViewProvider,
-  );
+  const registrations = await Promise.all([
+    papi.webViewProviders.registerWebViewProvider(EXPORT_WEB_VIEW_TYPE, exportWebViewProvider),
+    papi.commands.registerCommand(
+      'ptxprint.exportPdf',
+      exportPdf,
+      describe(
+        'Open the PTXprint export panel beside a Scripture editor',
+        [['webViewId', 'The ID of the web view the command was run from']],
+        'The ID of the export web view, or undefined if no project was found',
+      ),
+    ),
+    papi.commands.registerCommand(
+      'ptxprint.getLayouts',
+      getLayouts,
+      describe(
+        "List a project's PTXprint configurations and PTXprint's templates",
+        [PROJECT_ID],
+        'Configurations, Default first, then templates',
+      ),
+    ),
+    papi.commands.registerCommand(
+      'ptxprint.getConfigSettings',
+      getConfigSettings,
+      describe("Read a configuration's Mini-level settings", [PROJECT_ID, CONFIG], 'The settings'),
+    ),
+    papi.commands.registerCommand(
+      'ptxprint.saveConfigSettings',
+      saveConfigSettings,
+      describe(
+        "Save a configuration's Mini-level settings",
+        [PROJECT_ID, CONFIG, ['settings', 'The settings']],
+        'Nothing',
+      ),
+    ),
+    papi.commands.registerCommand(
+      'ptxprint.resetConfig',
+      resetConfig,
+      describe("Reset a configuration to PTXprint's defaults", [PROJECT_ID, CONFIG], 'Nothing'),
+    ),
+    papi.commands.registerCommand(
+      'ptxprint.deleteConfig',
+      deleteConfig,
+      describe('Delete a configuration and its working files', [PROJECT_ID, CONFIG], 'Nothing'),
+    ),
+    papi.commands.registerCommand(
+      'ptxprint.lockConfig',
+      lockConfig,
+      describe(
+        'Lock or unlock a configuration with a password',
+        [PROJECT_ID, CONFIG, ['password', 'The password']],
+        'Whether it is locked, and whether the password was wrong',
+      ),
+    ),
+    papi.commands.registerCommand(
+      'ptxprint.getFonts',
+      getFonts,
+      describe('List the font families installed on this computer', [], 'Font family names'),
+    ),
+    papi.commands.registerCommand(
+      'ptxprint.startPrint',
+      startPrint,
+      describe(
+        'Start making a PDF with PTXprint',
+        [['request', 'Project ID, books, optional range and configuration']],
+        'The run ID, for ptxprint.getPrintStatus',
+      ),
+    ),
+    papi.commands.registerCommand(
+      'ptxprint.getPrintStatus',
+      getPrintStatus,
+      describe(
+        'Get where a PTXprint run is up to, waiting a few seconds for it to finish',
+        [RUN_ID],
+        'running with progress, done with the result, or unknown',
+      ),
+    ),
+    papi.commands.registerCommand(
+      'ptxprint.getPdf',
+      getPdf,
+      describe("Get a PTXprint run's PDF, base64 encoded", [RUN_ID], 'The PDF, base64 encoded'),
+    ),
+    papi.commands.registerCommand(
+      'ptxprint.savePdf',
+      savePdf,
+      describe(
+        "Ask where to save a copy of a PTXprint run's PDF, and copy it there",
+        [RUN_ID],
+        'The saved path, or undefined if the user cancelled',
+      ),
+    ),
+    papi.commands.registerCommand(
+      'ptxprint.openPdf',
+      openPdf,
+      describe("Open a PTXprint run's PDF in the computer's PDF program", [RUN_ID], 'Nothing'),
+    ),
+    papi.commands.registerCommand(
+      'ptxprint.printPdf',
+      printPdf,
+      describe(
+        "Print a PTXprint run's PDF through the computer's PDF program",
+        [RUN_ID],
+        'Nothing',
+      ),
+    ),
+  ]);
 
-  const printProjectPromise = papi.commands.registerCommand('ptxprint.printProject', printProject, {
-    method: {
-      summary: 'Open a print preview for the project and book of a Scripture editor',
-      params: [
-        {
-          name: 'webViewId',
-          required: false,
-          summary: 'The ID of the web view the command was run from',
-          schema: { type: 'string' },
-        },
-      ],
-      result: {
-        name: 'return value',
-        summary: 'The ID of the preview web view, or undefined if no project was found',
-        schema: { type: ['string', 'null'] },
-      },
-    },
-  });
-
-  const getLayoutsPromise = papi.commands.registerCommand('ptxprint.getLayouts', getLayouts, {
-    method: {
-      summary: "List a project's PTXprint configurations and PTXprint's templates",
-      params: [
-        {
-          name: 'projectId',
-          required: true,
-          summary: 'The project ID',
-          schema: { type: 'string' },
-        },
-      ],
-      result: {
-        name: 'return value',
-        summary: 'Configurations, Default first, then templates',
-        schema: { type: 'array', items: { type: 'object' } },
-      },
-    },
-  });
-
-  const startPrintPromise = papi.commands.registerCommand('ptxprint.startPrint', startPrint, {
-    method: {
-      summary: 'Start printing a book or one chapter with PTXprint',
-      params: [
-        {
-          name: 'request',
-          required: true,
-          summary: 'Project ID, book, optional chapter, and PTXprint configuration name',
-          schema: { type: 'object' },
-        },
-      ],
-      result: {
-        name: 'return value',
-        summary: 'The run ID, for ptxprint.getPrintStatus',
-        schema: { type: 'string' },
-      },
-    },
-  });
-
-  const getPrintStatusPromise = papi.commands.registerCommand(
-    'ptxprint.getPrintStatus',
-    getPrintStatus,
-    {
-      method: {
-        summary: 'Get where a PTXprint run is up to, waiting a few seconds for it to finish',
-        params: [
-          {
-            name: 'runId',
-            required: true,
-            summary: 'The run ID from ptxprint.startPrint',
-            schema: { type: 'string' },
-          },
-        ],
-        result: {
-          name: 'return value',
-          summary: 'running, done with the result, or unknown',
-          schema: { type: 'object' },
-        },
-      },
-    },
-  );
-
-  const getPdfPromise = papi.commands.registerCommand('ptxprint.getPdf', getPdf, {
-    method: {
-      summary: "Get a PTXprint run's PDF, base64 encoded",
-      params: [
-        {
-          name: 'runId',
-          required: true,
-          summary: 'The run ID from ptxprint.startPrint',
-          schema: { type: 'string' },
-        },
-      ],
-      result: {
-        name: 'return value',
-        summary: 'The PDF, base64 encoded',
-        schema: { type: ['string', 'null'] },
-      },
-    },
-  });
-
-  const savePdfPromise = papi.commands.registerCommand('ptxprint.savePdf', savePdf, {
-    method: {
-      summary: "Ask the user where to save a PTXprint run's PDF, and copy it there",
-      params: [
-        {
-          name: 'runId',
-          required: true,
-          summary: 'The run ID from ptxprint.startPrint',
-          schema: { type: 'string' },
-        },
-      ],
-      result: {
-        name: 'return value',
-        summary: 'The saved path, or undefined if the user cancelled',
-        schema: { type: ['string', 'null'] },
-      },
-    },
-  });
-
-  printRequestedEmitter = await printRequestedEmitterPromise;
-
-  context.registrations.add(
-    await previewProviderPromise,
-    await printProjectPromise,
-    await getLayoutsPromise,
-    await startPrintPromise,
-    await getPrintStatusPromise,
-    await getPdfPromise,
-    await savePdfPromise,
-    printRequestedEmitter,
-    closeSubscription,
-  );
+  context.registrations.add(...registrations, closeSubscription);
 }
 
 export async function deactivate() {

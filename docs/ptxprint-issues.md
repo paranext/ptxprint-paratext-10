@@ -45,3 +45,11 @@ These are not bugs, but they affect running PTXprint from the extension:
 - A bad command line shows the usage text in a dialog box. The process waits until someone closes it, so a caller sees a hang rather than an error. With `-P`, could command-line errors go to the log and the exit code instead?
 - Is there a way to ask PTXprint for the path of the PDF it wrote, rather than building `<project>/local/ptxprint/<prj>_<config>_<books>_ptxp.pdf` by hand?
 - If the `--logfile` folder does not exist, PTXprint stops with an "Unhandled exception in script" dialog (`FileNotFoundError` from `open(args.logfile, "w")` in `python/lib/ptxprint/main.py`, `_main`, about line 381), even with `-P`. The process waits until someone closes the dialog. The extension now makes the folder first. Could PTXprint make the folder, or fall back to its default log and carry on?
+
+## 4. An error message about non-Latin text crashes PTXprint
+
+When typesetting fails, PTXprint prints the end of XeTeX's log (`runjob.py`, `done_job`, through `view.py`'s `doError`). `main.py` always calls `attach_console()`, which attaches to the console of the process that started PTXprint, if it has one, and reopens stdout on `CONOUT$` in the Windows code page. When the log holds text that code page cannot write (here Syriac, in the WEB sample's GEN), `print` raises `UnicodeEncodeError` (`encodings/cp1252.py`). The traceback replaces the real error in the log. Seen when Paratext 10 is started from a terminal, as in development.
+
+- Could `attach_console()` open `CONOUT$` with `encoding="utf-8", errors="replace"`?
+- In `main.py`, frozen builds set `sys.stdio = StreamLogger(...)`. `sys.stdio` looks like a typo for `sys.stdout`; with it fixed, these messages would go to the log.
+- The extension now starts PTXprint with `PYTHONUTF8=1` and `PYTHONIOENCODING=utf-8`, which helps only if the frozen build reads those variables. It also reads XeTeX's own log (`local/ptxprint/<config>/<prj>_<config>_<books>_ptxp.log`) for the first `! ` line, so the user sees the real error either way.

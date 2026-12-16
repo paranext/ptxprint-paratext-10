@@ -3,5 +3,5 @@
   "compilerOptions": {
     "allowJs": true
   },
-  "include": [".eslintrc.js", "*.ts", "*.js", "lib", "public", "src", "webpack"]
+  "include": [".eslintrc.js", "*.ts", "*.js", "lib", "public", "scripts", "src", "webpack"]
 }

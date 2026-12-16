@@ -129,12 +129,23 @@ export async function listPtxprintTemplates(ptxprintPath: string): Promise<Ptxpr
 
 /** Read the last non-empty lines of a text file */
 export async function readFileTail(filePath: string, lineCount: number): Promise<string[]> {
-  const { lines } = await runHelper<{ lines: string[] }>('fs-helper.js', [
+  return (await readFileTailAndTime(filePath, lineCount)).lines;
+}
+
+/**
+ * The last non-blank lines of a text file, and when it was last changed
+ *
+ * @returns The lines, and the time it was changed in milliseconds since 1970
+ */
+export async function readFileTailAndTime(
+  filePath: string,
+  lineCount: number,
+): Promise<{ lines: string[]; modified: number }> {
+  return runHelper<{ lines: string[]; modified: number }>('fs-helper.js', [
     'tail',
     filePath,
     String(lineCount),
   ]);
-  return lines;
 }
 
 /** The OS temp folder */
@@ -166,6 +177,52 @@ export async function removePaths(...paths: string[]): Promise<void> {
   if (paths.length) await runHelper('fs-helper.js', ['remove', ...paths]);
 }
 
+/** A configuration's ptxprint.cfg as `{ "section/key": "value" }`, or `exists: false` */
+export async function readPtxprintConfig(
+  projectPath: string,
+  config: string,
+): Promise<{ exists: boolean; values: Record<string, string> }> {
+  return runHelper('fs-helper.js', ['readcfg', projectPath, config]);
+}
+
+/**
+ * Set `{ "section/key": "value" }` in a configuration's existing ptxprint.cfg. An `undefined` value
+ * removes the key.
+ */
+export async function writePtxprintConfig(
+  projectPath: string,
+  config: string,
+  values: Record<string, string | undefined>,
+): Promise<void> {
+  // JSON leaves out undefined values, so send the keys to remove as JSON null
+  // eslint-disable-next-line no-null/no-null
+  const json = JSON.stringify(values, (_key, value) => (value === undefined ? null : value));
+  await runHelper('fs-helper.js', ['writecfg', projectPath, config, json]);
+}
+
+/** Empty a configuration's ptxprint.cfg down to its name and version, as PTXprint's Reset does */
+export async function resetPtxprintConfig(projectPath: string, config: string): Promise<void> {
+  await runHelper('fs-helper.js', ['resetcfg', projectPath, config]);
+}
+
+/** Delete a configuration's folder. The helper refuses `Default`. */
+export async function deletePtxprintConfig(projectPath: string, config: string): Promise<void> {
+  await runHelper('fs-helper.js', ['deletecfg', projectPath, config]);
+}
+
+/**
+ * Lock an unlocked configuration with a password, or unlock a locked one if the password matches
+ *
+ * @returns Whether it is locked afterwards, and whether the password was wrong
+ */
+export async function lockPtxprintConfig(
+  projectPath: string,
+  config: string,
+  password: string,
+): Promise<{ locked: boolean; wrongPassword?: boolean }> {
+  return runHelper('fs-helper.js', ['lock', projectPath, config, password]);
+}
+
 /** Run a program and return what it wrote to stdout and its exit code */
 async function runProgram(
   command: string,
@@ -184,6 +241,42 @@ async function runProgram(
       resolve({ code, stdout: Buffer.concat(stdout).toString('utf8').trim() }),
     );
   });
+}
+
+/** Run a PowerShell script from `public/helpers/` (Windows only) */
+function runPowerShellHelper(script: string, args: string[]) {
+  // The platform runs the child in the extension folder, so the script path is relative to it
+  return runProgram('powershell.exe', [
+    '-NoProfile',
+    '-NonInteractive',
+    '-ExecutionPolicy',
+    'Bypass',
+    '-File',
+    `helpers/${script}`,
+    ...args,
+  ]);
+}
+
+/** The font families installed on this computer, sorted. Empty where they cannot be listed. */
+export async function listInstalledFonts(): Promise<string[]> {
+  if (!isWindows()) return [];
+  const { stdout } = await runPowerShellHelper('list-fonts.ps1', []);
+  const names: unknown = JSON.parse(stdout || '[]');
+  return Array.isArray(names) ? names.filter((name) => typeof name === 'string') : [];
+}
+
+/**
+ * Open a file in the program the operating system uses for it, or ask that program to print it (it
+ * opens the file instead when it cannot print).
+ */
+export async function openFile(filePath: string, action: 'open' | 'print'): Promise<void> {
+  const { platform } = getCreateProcess().osData;
+  let result: { code: number | null; stdout: string };
+  if (platform === 'win32') result = await runPowerShellHelper('open-file.ps1', [action, filePath]);
+  // Not tested yet. Neither has a print verb, so both open the file.
+  else if (platform === 'darwin') result = await runProgram('open', [filePath]);
+  else result = await runProgram('xdg-open', [filePath]);
+  if (result.code !== 0) throw new Error(`Could not open ${filePath} (exit code ${result.code})`);
 }
 
 /**
