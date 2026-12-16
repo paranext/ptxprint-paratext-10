@@ -41,17 +41,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      # Building core's bundled extensions takes more memory than a private repository's runner
-      # has (7 GB). Out of memory, the runner is shut down part way, with no error of its own.
-      - name: Add swap
-        run: |
-          free -h
-          sudo fallocate -l 12G /mnt/e2e.swap
-          sudo chmod 600 /mnt/e2e.swap
-          sudo mkswap /mnt/e2e.swap
-          sudo swapon /mnt/e2e.swap
-          free -h
-
       - name: Checkout git repo
         uses: actions/checkout@v7
         with:
@@ -128,6 +117,30 @@ jobs:
       - name: Install Electron's system libraries
         working-directory: extension-repo
         run: npx playwright install-deps
+
+      # Building core's bundled extensions takes more memory than a private repository's runner
+      # has (7 GB). Out of memory, the runner is shut down part way, with no error of its own. Added
+      # here, after the installs and builds, and sized to the disk they left: /mnt can be on the
+      # same disk as the checkouts, and a fixed 12 GB filled it.
+      - name: Add swap
+        run: |
+          df -h / /mnt
+          free -h
+          avail() { df --output=avail -B1G "$1" | tail -1 | tr -d ' '; }
+          dir=/mnt
+          if [ "$(avail /)" -gt "$(avail /mnt)" ]; then dir=; fi
+          # Leaves 4 GB for what the test builds and writes
+          size=$(( $(avail "${dir:-/}") - 4 ))
+          if [ "$size" -gt 8 ]; then size=8; fi
+          if [ "$size" -lt 2 ]; then
+            echo "::warning title=No swap added::Too little disk left for swap"
+            exit 0
+          fi
+          sudo fallocate -l "${size}G" "$dir/e2e.swap"
+          sudo chmod 600 "$dir/e2e.swap"
+          sudo mkswap "$dir/e2e.swap"
+          sudo swapon "$dir/e2e.swap"
+          free -h
 
       - name: Run the end-to-end test
         working-directory: extension-repo
