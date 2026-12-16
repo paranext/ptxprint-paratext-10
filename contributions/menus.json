@@ -6,8 +6,31 @@
   },
   "defaultWebViewTopMenu": {
     "columns": {},
-    "groups": {},
-    "items": []
+    "groups": {
+      "ptxprint.exportOrPrint": {
+        "order": 1,
+        "isExtensible": true,
+        "menuItem": "ptxprint.exportOrPrintSubmenu"
+      }
+    },
+    "items": [
+      {
+        "id": "ptxprint.exportOrPrintSubmenu",
+        "label": "%ptxprint_menu_exportOrPrint%",
+        "localizeNotes": "Scripture editor top menu > Project > Export or print. Opens a submenu of the formats the project can be exported to.",
+        "iconNameBefore": "printer",
+        "group": "platform.projectTop",
+        "order": 10,
+        "when": "!platform.project.{projectId}.isResource"
+      },
+      {
+        "label": "%ptxprint_menu_pdf%",
+        "localizeNotes": "Scripture editor top menu > Project > Export or print > PDF. Opens a panel that makes a PDF of the project with PTXprint.",
+        "group": "ptxprint.exportOrPrint",
+        "order": 1,
+        "command": "ptxprint.exportPdf"
+      }
+    ]
   },
   "defaultWebViewContextMenu": {
     "groups": {},

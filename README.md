@@ -133,6 +133,10 @@ To run Platform.Bible with this extension:
 
 Note: The built extension will be in the `dist` folder. In order for Platform.Bible to run this extension, you must provide the directory to this built extension to Platform.Bible via a command-line argument. This command-line argument is already provided in this `package.json`'s `start` script. If you want to start Platform.Bible and use this extension any other way, you must provide this command-line argument or put the `dist` folder into Platform.Bible's `extensions` folder.
 
+On Windows you can use `npm run dev` instead. It first stops processes left over from an earlier run (Platform.Bible, its data provider, the renderer dev server on port 1212, and PTXprint runs started by this extension), then runs `npm start` so that everything it starts is stopped when it exits. `npm run dev:clean` only does the cleanup. See `scripts/dev.ps1`.
+
+Printing needs PTXprint installed. The extension runs `C:\Program Files\PTXprint\PTXprint.exe` on Windows and `ptxprint` elsewhere, unless the "PTXprint program" setting gives another path. Known PTXprint issues found while building this extension are in `docs/ptxprint-issues.md`, and open work is in `TODO.md`.
+
 ### Building this extension independently
 
 To watch extension files (in `src`) for changes:
