@@ -18,6 +18,8 @@
     // https://webpack.js.org/configuration/configuration-languages/#typescript
     "module": "CommonJS",
     "moduleResolution": "Node",
+    // vitest's types import vite's `#types/...`, which "Node" resolution cannot follow
+    "skipLibCheck": true,
     "resolveJsonModule": true,
     "noEmit": true,
     "jsx": "react-jsx",

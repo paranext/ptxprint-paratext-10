@@ -76,7 +76,7 @@ const TEX_LOG_TAIL_LINES = 200;
  * @param startedAt When the run started, in milliseconds since 1970. An older log is ignored.
  * @returns The error and the lines after it, or `undefined` if this run's log has no error
  */
-async function readTexError(
+export async function readTexError(
   projectFolder: ProjectFolder,
   config: string,
   books: string[],

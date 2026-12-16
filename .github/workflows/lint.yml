@@ -65,3 +65,7 @@ jobs:
       - name: Run all linters
         working-directory: extension-repo
         run: npm run lint
+
+      - name: Run tests
+        working-directory: extension-repo
+        run: npm test
