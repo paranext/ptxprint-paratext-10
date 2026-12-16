@@ -6,11 +6,13 @@ A Platform.Bible extension that makes PDFs of a Paratext project with PTXprint, 
 
 - `../paranext-core` must be an installed, built paranext-core checkout; a junction to one works (`scripts/start-core.cjs` starts the core from the junction's real folder). Start the app with `npm run dev`, which also stops processes left from an earlier run.
 - The app's log is `%APPDATA%\Electron\logs\main.log`. Extension messages carry the `[exth]` tag; ours start with `PTXprint:`.
-- A change is done when `npx tsc --noEmit -p tsconfig.json`, `npm run lint`, `npm run format:check`, `npm test` and `npm run build` are all clean. CI runs format, lint and tests. Errors inside `../paranext-core/lib/*/dist` mean that checkout is not installed; they are not ours.
+- A change is done when `npx tsc --noEmit -p tsconfig.json` and `-p e2e/tsconfig.json`, `npm run lint`, `npm run format:check`, `npm test` and `npm run build` are all clean. CI runs format, lint and tests. Errors inside `../paranext-core/lib/*/dist` mean that checkout is not installed; they are not ours.
 
 ## Tests
 
 Vitest, set up as in paranext-core's `extensions/`: tests sit beside the code as `*.test.ts`, and `vitest.config.ts` points `@papi/backend` at the stand-in in `__test-mocks__`. Helper scripts are tested by running them with Node on a project in a temp folder (`src/fs-helper.test.ts`).
+
+The end-to-end test in `e2e/` (Playwright) launches the app with the extension, makes PDFs of Ruth from the sample WEB project through the Export PDF panel, and checks them by their content, not against a saved copy. Run it with `npm run test:e2e` after `npm run build`, with Platform.Bible closed; `e2e/README.md` says what it needs. CI runs it in `.github/workflows/e2e.yml`. Type-check its folder with `npx tsc --noEmit -p e2e/tsconfig.json`.
 
 ## The extension sandbox
 

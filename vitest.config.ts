@@ -6,7 +6,7 @@ import { defineConfig } from 'vitest/config';
 const config = defineConfig({
   test: {
     environment: 'node',
-    include: ['src/**/*.test.ts', 'src/**/*.test.tsx'],
+    include: ['src/**/*.test.ts', 'src/**/*.test.tsx', 'e2e/**/*.test.ts'],
   },
   resolve: {
     alias: {

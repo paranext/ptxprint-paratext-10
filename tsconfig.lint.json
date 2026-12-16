@@ -12,6 +12,7 @@
     "scripts",
     "src",
     "webpack",
-    "__test-mocks__"
+    "__test-mocks__",
+    "e2e"
   ]
 }

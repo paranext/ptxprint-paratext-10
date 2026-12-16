@@ -1,0 +1,135 @@
+name: E2E
+
+# Launches Platform.Bible with this extension, opens the sample WEB project at Ruth, makes a PDF
+# from the Export PDF panel with PTXprint, and checks the PDF. See e2e/README.md.
+
+on:
+  pull_request:
+    branches: ['main', 'release-prep', 'hotfix-*']
+    paths:
+      - 'src/**'
+      - 'public/**'
+      - 'contributions/**'
+      - 'assets/**'
+      - 'e2e/**'
+      - 'webpack/**'
+      - 'webpack.config.ts'
+      - 'manifest.json'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'tsconfig.json'
+      - '.github/workflows/e2e.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The PTXprint the test prints with: a ptx2pdf release tag. Move it on purpose to test a new one.
+  PTX2PDF_TAG: '3.1.14'
+  # The WEB sample names Charis SIL. Ubuntu's fonts-sil-charis is Charis 6, renamed to Charis.
+  CHARIS_SIL_URL: https://software.sil.org/downloads/r/charis/CharisSIL-5.000.zip
+  CHARIS_SIL_SHA256: 5e3e5473b30363008c289cc87e2aa584a0916087a63a3f689defa8e0cee09bfd
+
+jobs:
+  e2e:
+    name: Print Ruth with PTXprint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout git repo
+        uses: actions/checkout@v7
+        with:
+          path: extension-repo
+
+      - name: Checkout paranext-core
+        uses: actions/checkout@v7
+        with:
+          path: paranext-core
+          repository: paranext/paranext-core
+
+      - name: Checkout ptx2pdf ${{ env.PTX2PDF_TAG }}
+        uses: actions/checkout@v7
+        with:
+          path: ptx2pdf
+          repository: sillsdev/ptx2pdf
+          ref: ${{ env.PTX2PDF_TAG }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          cache: 'npm'
+          cache-dependency-path: |
+            extension-repo/package-lock.json
+            paranext-core/package-lock.json
+          node-version-file: extension-repo/package.json
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: paranext-core/global.json
+
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Install XeTeX and fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends texlive-xetex fonts-sil-ezra fontconfig
+          curl -fsSL -o "$RUNNER_TEMP/charis-sil.zip" "$CHARIS_SIL_URL"
+          echo "$CHARIS_SIL_SHA256  $RUNNER_TEMP/charis-sil.zip" | sha256sum --check
+          mkdir -p "$HOME/.local/share/fonts/charis-sil"
+          unzip -q -j "$RUNNER_TEMP/charis-sil.zip" '*.ttf' -d "$HOME/.local/share/fonts/charis-sil"
+          fc-cache -f
+          fc-list | grep -E 'Charis SIL|Ezra SIL'
+
+      # Editable, so PTXprint finds its TeX macros in the checkout's src folder; a plain install
+      # leaves them out
+      - name: Install PTXprint
+        run: |
+          pip install -e ptx2pdf
+          command -v ptxprint
+
+      - name: Install paranext-core
+        working-directory: paranext-core
+        run: npm ci
+
+      # The app starts it with `dotnet watch`; built now, the first launch does not wait for it
+      - name: Build paranext-core's data provider
+        working-directory: paranext-core
+        run: dotnet build c-sharp/ParanextDataProvider.csproj
+
+      - name: Install extension dependencies
+        working-directory: extension-repo
+        run: npm ci
+
+      - name: Build the extension
+        working-directory: extension-repo
+        run: npm run build
+
+      # Every browser's, not only Chromium's: Electron also needs GTK, which only Firefox's list has
+      - name: Install Electron's system libraries
+        working-directory: extension-repo
+        run: npx playwright install-deps
+
+      - name: Run the end-to-end test
+        working-directory: extension-repo
+        run: xvfb-run --auto-servernum npm run test:e2e
+
+      - name: Upload the test's PDFs, page images and trace
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-results
+          retention-days: 14
+          path: |
+            extension-repo/e2e/test-results/
+            extension-repo/e2e/playwright-report/
+            extension-repo/e2e/logs/
+          if-no-files-found: ignore
